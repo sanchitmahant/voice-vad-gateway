@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="ink">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Voice AI Telephony &amp; VAD DSP Lab — Sanchit Kaushal</title>
+  <meta name="description" content="Standalone FastAPI + audio DSP workbench: ITU-T G.711 mu-law decoding, PCM16 RMS/dBFS/Zero-Crossing Rate telemetry, live microphone packet testing, and odd-byte rejection.">
+  <link rel="stylesheet" href="./apps.css">
+</head>
+<body data-repo-title="Voice VAD Gateway" data-repo-url="https://github.com/sanchitmahant/voice-vad-gateway">
+  <div id="app-nav-mount"></div>
+
+  <header class="app-header">
+    <div class="container app-header-grid">
+      <div>
+        <div class="eyebrow">02 · PUBLIC REPO: github.com/sanchitmahant/voice-vad-gateway</div>
+        <h1>Voice AI Telephony &amp; VAD DSP Gateway</h1>
+        <p class="lead">
+          Generates real PCM16 and ITU-T G.711 mu-law frames (or captures a 20ms snippet from your microphone), dispatches Base64 bytes to FastAPI <code>POST /vad/analyze</code>, and measures RMS, dBFS, Zero-Crossing Rate, and speech gating.
+        </p>
+      </div>
+      <div class="btn-row">
+        <span class="badge badge-ok">FASTAPI: POST /vad/analyze</span>
+        <a class="btn btn-sm" href="https://github.com/sanchitmahant/voice-vad-gateway" target="_blank" rel="noopener noreferrer">Source on GitHub &rarr;</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container main-wrap">
+    <div class="kpi-strip">
+      <div class="kpi-card"><div class="k">Codec Support</div><div class="v">G.711 mu-law &amp; PCM16</div></div>
+      <div class="kpi-card"><div class="k">20ms Frame Latency</div><div class="v tabular">0.088 ms p50</div></div>
+      <div class="kpi-card"><div class="k">VAD Gate Floor</div><div class="v tabular">-35.0 dBFS / ZCR 0.01-0.45</div></div>
+      <div class="kpi-card"><div class="k">Webhook Auth</div><div class="v">Twilio HMAC-SHA1</div></div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">Binary Packet Generator &amp; Live Mic Capture</h2>
+          <span class="badge">8 kHz &middot; 160 Samples / Frame</span>
+        </div>
+
+        <div class="field">
+          <label for="vadPreset">Test Signal Frame</label>
+          <select id="vadPreset" class="select">
+            <option value="tone_350hz">350 Hz Voice-Band Tone (PCM16)</option>
+            <option value="ulaw_speech">420 Hz G.711 mu-law Companded Speech Frame</option>
+            <option value="silence">Zero-Energy Silence Floor (-96 dBFS)</option>
+            <option value="high_noise">2.8 kHz Broadband Static (ZCR &gt; 0.45 Reject)</option>
+            <option value="malformed">Malformed 3-Byte Odd PCM16 Boundary</option>
+          </select>
+        </div>
+
+        <canvas id="vadCanvas" class="wave-box" width="560" height="120" aria-label="8 kHz telephony waveform oscilloscope"></canvas>
+
+        <div class="btn-row">
+          <button type="button" id="vadRunBtn" class="btn btn-primary">Send Frame to Server DSP</button>
+          <button type="button" id="vadMicBtn" class="btn">Sample Live Microphone (20ms)</button>
+        </div>
+        <p style="font-size:0.78rem;color:var(--text-muted);">
+          Synthetic tones play a brief 220ms WebAudio cue and stream Base64 audio bytes directly to <code>POST /vad/analyze</code>.
+        </p>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">FastAPI DSP Telemetry Output</h2>
+          <span class="badge">Fail-Closed Frame Guard</span>
+        </div>
+        <div id="vadOut" class="result-box" aria-live="polite">Select a signal frame and run server analysis.</div>
+      </div>
+    </div>
+  </main>
+
+  <footer class="app-footer">
+    <div class="container footer-flex">
+      <span>Sanchit Kaushal &middot; Applied AI Engineer</span>
+      <span>FastAPI WebSocket + DSP Gateway (`voice-vad-gateway`)</span>
+    </div>
+  </footer>
+
+  <script src="./apps-common.js"></script>
+  <script>
+    (function () {
+      const { esc, postJson } = window.StandaloneApp;
+      const presetEl = document.getElementById('vadPreset');
+      const canvas = document.getElementById('vadCanvas');
+      const outEl = document.getElementById('vadOut');
+
+      function pcm16ToUlawByte(sample) {
+        const bias = 0x84;
+        const clip = 32635;
+        const sign = sample < 0 ? 0x80 : 0;
+        const mag = Math.min(clip, Math.abs(sample)) + bias;
+        let exp = 7;
+        let mask = 0x4000;
+        while (exp > 0 && (mag & mask) === 0) { exp--; mask >>= 1; }
+        const man = (mag >> (exp + 3)) & 0x0f;
+        return (~(sign | (exp << 4) | man)) & 0xff;
+      }
+
+      function bytesToBase64(bytes) {
+        let bin = '';
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        return btoa(bin);
+      }
+
+      function drawWave(samples, isSpeech) {
+        const ctx = canvas.getContext('2d');
+        const w = canvas.width;
+        const h = canvas.height;
+        ctx.clearRect(0, 0, w, h);
+        ctx.strokeStyle = 'rgba(148,163,184,0.22)';
+        ctx.beginPath();
+        ctx.moveTo(0, h / 2);
+        ctx.lineTo(w, h / 2);
+        ctx.stroke();
+
+        if (!samples.length) return;
+        ctx.strokeStyle = isSpeech ? '#10b981' : '#f43f5e';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        for (let i = 0; i < samples.length; i++) {
+          const x = (i / Math.max(1, samples.length - 1)) * w;
+          const y = h / 2 - (samples[i] / 32768) * (h * 0.42);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      }
+
+      function playCue(mode) {
+        if (mode === 'silence' || mode === 'malformed') return;
+        try {
+          const AC = window.AudioContext || window.webkitAudioContext;
+          if (!AC) return;
+          const ac = new AC();
+          const osc = ac.createOscillator();
+          const g = ac.createGain();
+          osc.type = mode === 'high_noise' ? 'sawtooth' : 'sine';
+          osc.frequency.value = mode === 'high_noise' ? 2800 : mode === 'ulaw_speech' ? 420 : 350;
+          g.gain.setValueAtTime(0.04, ac.currentTime);
+          g.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + 0.22);
+          osc.connect(g).connect(ac.destination);
+          osc.start();
+          osc.stop(ac.currentTime + 0.24);
+        } catch (_) {}
+      }
+
+      async function sendBytes(rawBytes, encoding, samplesForCanvas) {
+        outEl.textContent = 'Analyzing binary packet on FastAPI DSP...';
+        try {
+          const data = await postJson('/vad/analyze', {
+            encoding,
+            payload_b64: bytesToBase64(rawBytes),
+          });
+          drawWave(samplesForCanvas, Boolean(data.is_speech));
+          const cls = data.is_speech ? 'status-ok' : 'status-err';
+          const status = data.valid ? (data.is_speech ? 'SPEECH_ACTIVE' : 'NOISE_OR_SILENCE') : 'MALFORMED_REJECT';
+          outEl.innerHTML = `
+            <div class="result-bar">
+              <span class="${cls}">${esc(status)}</span>
+              <span>${esc(encoding.toUpperCase())} &middot; ${data.sample_count ?? 0} samples</span>
+            </div>
+            <div class="trace-item"><span>RMS Amplitude</span><span class="mono">${data.rms_amplitude ?? 0}</span></div>
+            <div class="trace-item"><span>Energy Floor (dBFS)</span><span class="mono">${data.dbfs ?? -96.0} dBFS</span></div>
+            <div class="trace-item"><span>Zero-Crossing Rate</span><span class="mono">${data.zero_crossing_rate ?? 0}</span></div>
+            ${data.error ? `<div class="trace-item"><span class="status-err">Guardrail</span><span>${esc(data.error)}</span></div>` : ''}
+          `;
+        } catch (err) {
+          drawWave(samplesForCanvas, false);
+          outEl.innerHTML = `<span class="status-err">BACKEND_OFFLINE:</span> ${esc(err.message)}`;
+        }
+      }
+
+      function runPreset(withAudio) {
+        const mode = presetEl.value;
+        if (withAudio) playCue(mode);
+        if (mode === 'malformed') {
+          sendBytes(new Uint8Array([0x01, 0x02, 0x03]), 'pcm16', []);
+          return;
+        }
+        const n = 160;
+        const samples = new Int16Array(n);
+        for (let i = 0; i < n; i++) {
+          if (mode === 'silence') samples[i] = 0;
+          else if (mode === 'high_noise') samples[i] = i % 2 === 0 ? 11000 : -11000;
+          else if (mode === 'ulaw_speech') samples[i] = Math.round(11500 * Math.sin((2 * Math.PI * 420 * i) / 8000));
+          else samples[i] = Math.round(13500 * Math.sin((2 * Math.PI * 350 * i) / 8000));
+        }
+
+        if (mode === 'ulaw_speech') {
+          const ulaw = new Uint8Array(n);
+          for (let i = 0; i < n; i++) ulaw[i] = pcm16ToUlawByte(samples[i]);
+          sendBytes(ulaw, 'mulaw', samples);
+        } else {
+          sendBytes(new Uint8Array(samples.buffer), 'pcm16', samples);
+        }
+      }
+
+      document.getElementById('vadRunBtn').addEventListener('click', () => runPreset(true));
+      presetEl.addEventListener('change', () => runPreset(false));
+
+      document.getElementById('vadMicBtn').addEventListener('click', async () => {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          outEl.innerHTML = '<span class="status-err">MIC_UNAVAILABLE:</span> Browser mediaDevices API requires HTTPS or localhost.';
+          return;
+        }
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          const AC = window.AudioContext || window.webkitAudioContext;
+          const ac = new AC();
+          const src = ac.createMediaStreamSource(stream);
+          const analyser = ac.createAnalyser();
+          analyser.fftSize = 256;
+          src.connect(analyser);
+          setTimeout(() => {
+            const buf = new Float32Array(160);
+            analyser.getFloatTimeDomainData(buf);
+            const pcm = new Int16Array(160);
+            for (let i = 0; i < 160; i++) pcm[i] = Math.max(-32768, Math.min(32767, Math.round(buf[i] * 32767)));
+            stream.getTracks().forEach((t) => t.stop());
+            ac.close();
+            sendBytes(new Uint8Array(pcm.buffer), 'pcm16', pcm);
+          }, 180);
+        } catch (err) {
+          outEl.innerHTML = `<span class="status-err">MIC_DENIED:</span> ${esc(err.message || 'Microphone permission declined')}`;
+        }
+      });
+
+      runPreset(false);
+    })();
+  </script>
+</body>
+</html>
