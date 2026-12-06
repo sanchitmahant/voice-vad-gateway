@@ -1,5 +1,10 @@
 # Voice AI Telephony & VAD DSP Gateway
 
+<p align="center"><a href="https://sanchitkaushal.com/apps/voice-vad-lab/"><img src="https://img.shields.io/badge/RUN_LIVE_DEMO-Interactive_Studio-10b981?style=for-the-badge" alt="Live Demo"/></a></p>
+
+<p align="center"><img src="./assets/demo.gif" alt="voice-vad-gateway interactive walkthrough" width="100%"/></p>
+
+
 Real-time Python **FastAPI WebSocket & HTTP** telephony voice gateway: decodes **8 kHz ITU-T G.711 mu-law** frames into **signed 16-bit PCM**, classifies **Voice Activity Detection (VAD)** using RMS energy (`dBFS`) and Zero-Crossing Rate (`ZCR`), verifies **Twilio `X-Twilio-Signature` HMAC-SHA1** webhooks fail-closed, and serves a live browser DSP oscilloscope at `/`.
 
 ## System Architecture
