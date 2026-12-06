@@ -1,6 +1,8 @@
 # Voice AI Telephony & VAD DSP Gateway
 
-<p align="center"><a href="https://sanchitkaushal.com/apps/voice-vad-lab/"><img src="https://img.shields.io/badge/RUN_LIVE_DEMO-Interactive_Studio-10b981?style=for-the-badge" alt="Live Demo"/></a></p>
+<p align="center"><a href="https://voice-vad-gateway.vercel.app/"><img src="https://img.shields.io/badge/RUN_LIVE_DEMO-voice--vad--gateway.vercel.app-65a30d?style=for-the-badge" alt="Live Demo"/></a></p>
+
+> Secondary Unified Workbench Studio: [sanchitkaushal.com/apps/voice-vad-lab/](https://sanchitkaushal.com/apps/voice-vad-lab/)
 
 <p align="center"><img src="./assets/demo.gif" alt="voice-vad-gateway interactive walkthrough" width="100%"/></p>
 
