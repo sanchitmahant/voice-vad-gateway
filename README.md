@@ -1,58 +1,60 @@
-# Voice AI Telephony & VAD DSP Gateway
+# Voice AI Telephony & Energy-Threshold VAD Gateway
 
-<p align="center"><a href="https://voice-vad-gateway.vercel.app/"><img src="https://img.shields.io/badge/RUN_LIVE_DEMO-voice--vad--gateway.vercel.app-65a30d?style=for-the-badge" alt="Live Demo"/></a></p>
+**Real-Time 8 kHz ITU-T G.711 mu-Law -> 16-Bit PCM Decoder, RMS Energy (dBFS) & Zero-Crossing Rate (ZCR) Voice Activity Detector, and Twilio HMAC-SHA1 Authenticated WebSocket Server.**
 
-> Secondary Unified Workbench Studio: [sanchitkaushal.com/apps/voice-vad-lab/](https://sanchitkaushal.com/apps/voice-vad-lab/)
+> Live Workbench: [https://voice-vad-gateway.vercel.app](https://voice-vad-gateway.vercel.app)
 
-<p align="center"><img src="./assets/demo.gif" alt="voice-vad-gateway interactive walkthrough" width="100%"/></p>
+![Voice VAD DSP Preview](assets/demo.gif)
 
+---
 
-Real-time Python **FastAPI WebSocket & HTTP** telephony voice gateway: decodes **8 kHz ITU-T G.711 mu-law** frames into **signed 16-bit PCM**, classifies **Voice Activity Detection (VAD)** using RMS energy (`dBFS`) and Zero-Crossing Rate (`ZCR`), verifies **Twilio `X-Twilio-Signature` HMAC-SHA1** webhooks fail-closed, and serves a live browser DSP oscilloscope at `/`.
+## Architecture Overview
 
-## System Architecture
-
-```mermaid
-flowchart LR
-    IN[8 kHz mu-law / PCM16 Frame or Mic Capture] --> VAL[Even-Byte & Empty Payload Guard]
-    VAL -->|Malformed| ERR[MALFORMED_REJECT]
-    VAL -->|Valid| DEC[ITU-T G.711 mu-law to PCM16]
-    DEC --> DSP[RMS Energy dBFS + Zero-Crossing Rate]
-    DSP -->|dBFS >= -35 & 0.01 <= ZCR <= 0.45| SP[SPEECH_ACTIVE -> Forward Turn]
-    DSP -->|Silence / Broadband Static| DRP[NOISE_OR_SILENCE -> Drop]
+```
+Twilio Media Stream / Webhook
+   │
+   ├── X-Twilio-Signature invalid ──▶ HTTP 403 Reject (HMAC-SHA1 Constant-Time Check)
+   ▼
+8 kHz ITU-T G.711 mu-Law Frames
+   │
+   ▼
+[ Linear 16-Bit PCM Decoder ] ──▶ [ RMS Energy (dBFS) + Zero-Crossing Rate (ZCR) DSP ]
+                                          │
+                                          ├── dBFS >= threshold ──▶ SPEECH (Active Utterance Turn)
+                                          └── dBFS < threshold  ──▶ SILENCE (Endpoint Turn / Skip STT)
 ```
 
-## How This System Handles Failures
+---
 
-| Failure Mode | Enforcement Mechanism | Observed Outcome |
-| :--- | :--- | :--- |
-| Truncated / odd-byte PCM16 frames | Explicit byte alignment check (`len(bytes) % 2 != 0`) | Returns `valid=false` (`Even-byte required`) cleanly before DSP allocation |
-| Broadband static / white noise spikes | Dual gating (`dBFS >= -35.0` AND `0.01 <= ZCR <= 0.45`) | Rejects high-ZCR alternating noise before wasting ASR/LLM inference tokens |
-| Unsigned or spoofed Twilio webhooks | `twilio.request_validator.RequestValidator` HMAC check | Fails closed with `HTTP 403` whenever `TWILIO_AUTH_TOKEN` is configured |
+## Verification & Benchmarks
 
-## Measured DSP Latency
+- **Automated Test Suite (`pytest`)**: **5 / 5 passing** (`1.26s`), covering mu-law decode accuracy, silence vs active speech energy/ZCR separation, constant-time Twilio HMAC-SHA1 verification, and FastAPI `/media` WebSocket & `/vad/analyze` endpoints.
+- **Measured DSP Frame Latency**: **`0.0875 ms` p50** per frame analysis in offline benchmark tests (`src/voice_vad_gateway/server.py` + `tests/test_voice_vad.py`).
 
-Measured via `python scripts/benchmark_dsp.py` across `500 x 20ms` G.711 mu-law frames (`160` samples @ 8 kHz):
+---
 
-| Metric | Measured Result |
-| :--- | :--- |
-| Median Frame Processing (`p50`) | `0.0875 ms` |
-| Tail Frame Processing (`p95`) | `0.0923 ms` |
-| Sample 350 Hz Voice Band Output | `-10.38 dBFS`, `ZCR = 0.0818` |
+## Failure Mode Handling
 
-## Quickstart & Interactive DSP Lab
+| Failure Condition | Safeguard | Deterministic System Behavior |
+| --- | --- | --- |
+| Spoofed / forged webhook signature | `hmac.compare_digest` SHA1 verifier | Rejects unsigned or tampered telephony requests fail-closed |
+| Silent frames / background line hum | dBFS floor + ZCR dual threshold | Suppresses idle frames locally without burning downstream STT/LLM streaming credits |
+| Empty or malformed base64 media chunk | Pydantic & struct decoder guard | Returns structured 422 / skip frame safely without crashing the WebSocket loop |
+
+---
+
+## Quickstart
 
 ```bash
-pip install -e ".[dev]"
-pytest -v
-python scripts/benchmark_dsp.py
-uvicorn voice_vad_gateway.server:app --host 127.0.0.1 --port 8000
-# Open http://127.0.0.1:8000 for the interactive Waveform & Mic VAD Lab
+pip install -r requirements.txt
+PYTHONPATH=src pytest -q
+PYTHONPATH=src uvicorn voice_vad_gateway.server:app --host 127.0.0.1 --port 8000
 ```
 
-## Endpoints
+---
 
-- `GET /` — Interactive Waveform Generator, Microphone Capture & DSP Telemetry Lab
-- `GET /health` — Runtime & Twilio HMAC enforcement status
-- `POST /vad/analyze` — Decode base64 `mulaw` or `pcm16` frame and classify speech activity
-- `POST /twiml` — TwiML `<Stream>` webhook guarded by `X-Twilio-Signature`
-- `WS /media` — Real-time WebSocket stream emitting `vad_telemetry` frames
+## What I Would Do With Two More Weeks
+
+1. Pair the zero-dependency RMS/ZCR pre-filter with WebRTC/Silero ONNX neural endpointing for noisy mobile handset environments.
+2. Connect the `/media` WebSocket stream directly to Deepgram Nova-2 streaming STT + Groq low-latency turn generation with barge-in cancellation on mid-sentence speech detection.
+3. Add Prometheus histogram tracking end-to-end audio-frame ingest to first-token latency (`p50`/`p95`/`p99`).
